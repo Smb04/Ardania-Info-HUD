@@ -353,4 +353,161 @@ class ArdaniaSyncManagerTest {
         // Durch dispatchNextCommand wurde lastJobsSyncTime und pendingJobsQuery sauber zurueckgesetzt
         assertFalse(sync.dispatchNextCommand(sent::add, cmd -> true));
     }
+
+    @Test
+    void afkCommandClassificationHandlesAliasesAndReasons() {
+        assertTrue(ArdaniaSyncManager.isAfkCommand("/afk"));
+        assertTrue(ArdaniaSyncManager.isAfkCommand("afk"));
+        assertTrue(ArdaniaSyncManager.isAfkCommand("/afk essen"));
+        assertTrue(ArdaniaSyncManager.isAfkCommand("/eafk"));
+        assertTrue(ArdaniaSyncManager.isAfkCommand("/essentials:afk"));
+        assertTrue(ArdaniaSyncManager.isAfkCommand("/cmi afk"));
+        assertTrue(ArdaniaSyncManager.isAfkCommand("/cmi afk kurz weg"));
+        assertTrue(ArdaniaSyncManager.isAfkCommand("/away"));
+
+        assertFalse(ArdaniaSyncManager.isAfkCommand("/geld"));
+        assertFalse(ArdaniaSyncManager.isAfkCommand("/afklist"));
+        assertFalse(ArdaniaSyncManager.isAfkCommand("/cmi heal"));
+        assertFalse(ArdaniaSyncManager.isAfkCommand(""));
+        assertFalse(ArdaniaSyncManager.isAfkCommand(null));
+
+        assertFalse(ArdaniaSyncManager.hasAfkReason("/afk"));
+        assertFalse(ArdaniaSyncManager.hasAfkReason("/afk   "));
+        assertFalse(ArdaniaSyncManager.hasAfkReason("/cmi afk"));
+        assertTrue(ArdaniaSyncManager.hasAfkReason("/afk essen"));
+        assertTrue(ArdaniaSyncManager.hasAfkReason("/eafk kurz weg"));
+        assertTrue(ArdaniaSyncManager.hasAfkReason("/essentials:afk brb"));
+        assertTrue(ArdaniaSyncManager.hasAfkReason("/cmi afk lunch"));
+        assertTrue(ArdaniaSyncManager.hasAfkReason("/away pause"));
+    }
+
+    @Test
+    void labymodPacketOnlyAfkAndDeduplicationPreventDoubleToggle() {
+        // Paket-only /afk (z. B. LabyMod AutoText / Hotkey) aktiviert AFK und blockiert Dispatch
+        sync.queueCommandForTesting("geld");
+        sync.onOutgoingCommandPacket("afk", null);
+        assertTrue(sync.isAfkActive());
+        assertTrue(sync.getCommandQueueForTesting().isEmpty());
+        assertFalse(sync.dispatchNextCommand(cmd -> fail("Darf im AFK nicht senden"), cmd -> true));
+
+        // Deduplizierung: ALLOW_COMMAND + sofortiges Paket duerfen nicht doppelt toggeln
+        sync.resetForTesting();
+        sync.setTimeSupplierForTesting(fakeTime::get);
+        sync.onAfkCommandFromEvent("afk", null);
+        assertTrue(sync.isAfkActive());
+        fakeTime.addAndGet(50L);
+        sync.onOutgoingCommandPacket("afk", null);
+        assertTrue(sync.isAfkActive());
+
+        // /afk <grund> aktiviert AFK auch dann, wenn afkActive bereits true war
+        sync.onOutgoingCommandPacket("/afk essen", null);
+        assertTrue(sync.isAfkActive());
+    }
+
+    @Test
+    void afkCommandGraceBlocksDispatchAndRecoversFromStaleToggle() {
+        // Simuliert veraltetes afkActive == true: zweites /afk schaltet lokal zwar um,
+        // haelt aber eine 10s-Grace-Periode aktiv, in der nichts gesendet wird.
+        sync.setAfkActiveForTesting(true, 0, 64, 0);
+        sync.onAfkCommand("afk", null);
+        assertFalse(sync.isAfkActive());
+        assertTrue(sync.isInAfkCommandGraceForTesting());
+
+        sync.queueCommandForTesting("geld");
+        assertFalse(sync.dispatchNextCommand(cmd -> fail("Darf waehrend AFK-Grace nicht senden"), cmd -> true));
+
+        // Server bestaetigt AFK -> afkActive wird sofort wieder true und Queue geleert
+        sync.onServerAfkEntered(null);
+        assertTrue(sync.isAfkActive());
+        assertTrue(sync.getCommandQueueForTesting().isEmpty());
+
+        // Server bestaetigt AFK-Ende -> Grace-Periode wird sofort aufgehoben
+        sync.exitAfkState();
+        assertFalse(sync.isAfkActive());
+        assertFalse(sync.isInAfkCommandGraceForTesting());
+    }
+
+    @Test
+    void disconnectAndJoinResetAfkState() {
+        sync.enterAfkState(10, 64, 10);
+        assertTrue(sync.isAfkActive());
+        sync.onServerDisconnect();
+        assertFalse(sync.isAfkActive());
+        assertFalse(sync.isInAfkCommandGraceForTesting());
+
+        sync.enterAfkState(10, 64, 10);
+        assertTrue(sync.isAfkActive());
+        sync.onServerJoin();
+        assertFalse(sync.isAfkActive());
+        assertFalse(sync.isInAfkCommandGraceForTesting());
+    }
+
+    @Test
+    void passiveTriggersDoNotResetActivityOrQueueWhileAfkOrInactive() {
+        long t0 = fakeTime.get();
+        sync.setLastActivityTimeForTesting(t0);
+
+        // Passive Trigger (z. B. globales Voteziel) duerfen lastActivityTime nicht veraendern
+        fakeTime.addAndGet(60_000L);
+        sync.triggerPointsSync();
+        sync.triggerMoneySync();
+        sync.triggerJobsSync();
+        assertEquals(t0, sync.getLastActivityTimeForTesting());
+
+        // Nach 5 Minuten Inaktivitaet gilt der Spieler als AFK und Queue/Dispatch werden blockiert
+        fakeTime.addAndGet(4 * 60_000L); // jetzt 5 Minuten seit t0
+        assertTrue(sync.isPlayerAfk());
+
+        sync.queueCommandForTesting("geld");
+        assertTrue(sync.getCommandQueueForTesting().isEmpty());
+        assertFalse(sync.dispatchNextCommand(cmd -> fail("Darf bei Inaktivitaet nicht senden"), cmd -> true));
+
+        // Auch manuelles enterAfkState blockiert passive Trigger und Chat-Aktivitaet hebt es nicht auf
+        sync.exitAfkState();
+        sync.enterAfkState(0, 64, 0);
+        sync.onPlayerChatMessage();
+        assertTrue(sync.isAfkActive());
+        sync.triggerPointsSync();
+        sync.triggerMoneySync();
+        sync.triggerJobsSync();
+        assertTrue(sync.getCommandQueueForTesting().isEmpty());
+    }
+
+    @Test
+    void fallbackDetectedAndUnsupportedCommandsClearQueueImmediately() {
+        sync.setCurrentServerTypeForTesting(ArdaniaSyncManager.ServerType.HAUPTSERVER);
+        sync.queueCommandForTesting("geld");
+        sync.queueCommandForTesting("jobs stats");
+        sync.queueCommandForTesting("ontime");
+
+        sync.onFallbackDetected();
+        assertEquals(ArdaniaSyncManager.ServerType.FALLBACK, sync.getCurrentServerType());
+        assertTrue(sync.getCommandQueueForTesting().isEmpty());
+
+        // Wenn sowohl "geld" als auch "jobs stats" vom Befehlsbaum abgelehnt werden -> sofort FALLBACK
+        sync.setCurrentServerTypeForTesting(ArdaniaSyncManager.ServerType.HAUPTSERVER);
+        sync.queueCommandForTesting("geld");
+        sync.queueCommandForTesting("jobs stats");
+        sync.queueCommandForTesting("ontime");
+
+        assertFalse(sync.dispatchNextCommand(cmd -> fail("Darf nicht senden"), cmd -> false));
+        assertFalse(sync.dispatchNextCommand(cmd -> fail("Darf nicht senden"), cmd -> false));
+        assertEquals(ArdaniaSyncManager.ServerType.FALLBACK, sync.getCurrentServerType());
+        assertTrue(sync.getCommandQueueForTesting().isEmpty());
+    }
+
+    @Test
+    void fallbackErrorSuppressionWindowCoversFiveSecondsForAutoCommands() {
+        long t0 = fakeTime.get();
+        sync.setLastCommandSentForTesting("geld", t0);
+
+        // Innerhalb von 5s nach Auto-Command werden auch Permission-/Disabled-Fehler unterdrueckt
+        fakeTime.addAndGet(4_500L);
+        assertTrue(sync.shouldSuppressMessage("Dieser Befehl ist hier derzeit deaktiviert.", parser));
+        assertTrue(sync.shouldSuppressMessage("Du hast keine Berechtigung fuer diesen Befehl.", parser));
+
+        // Nach einem manuellen Moderator-Befehl bleibt die Fehlermeldung sichtbar
+        sync.onPlayerManualCommand("/ban Spieler");
+        assertFalse(sync.shouldSuppressMessage("Du hast keine Berechtigung fuer diesen Befehl.", parser));
+    }
 }

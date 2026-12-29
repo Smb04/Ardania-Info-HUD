@@ -21,6 +21,18 @@ import java.util.regex.Pattern;
  */
 public final class ArdaniaMessageParser {
 
+    /**
+     * Ergebnis der Pruefung auf serverseitige AFK-Statusmeldungen fuer den lokalen Spieler.
+     */
+    public enum AfkChatEvent {
+        /** Keine relevante AFK-Statusmeldung fuer den eigenen Spieler. */
+        NONE,
+        /** Serverseitige Meldung, dass der eigene Spieler jetzt AFK ist. */
+        ENTERED,
+        /** Serverseitige Meldung, dass der eigene Spieler nicht mehr AFK ist. */
+        EXITED
+    }
+
     private static final String NUMBER = "(\\d{1,3}(?:[.,]\\d{3})*(?:[.,]\\d{1,2})?|\\d+(?:[.,]\\d{1,2})?)";
     private static final String CURRENCY = "(?:Euronen?|€|\\$)";
     private static final String LETTERS = "[\\p{L}\\-]+";
@@ -67,6 +79,9 @@ public final class ArdaniaMessageParser {
     private static final Pattern JOBS_QUEST_NOTIFICATION = Pattern.compile(
             "(?iu)(?:t(?:\u00E4|ae)gliche\\s+Aufgaben?|/skipquest|Neue\\s+Aufgaben\\s+gibt\\s+es|Infos\\s+zu\\s+den\\s+Quests)");
 
+    private static final Pattern JOBS_STATE_CHANGE_NOTIFICATION = Pattern.compile(
+            "(?iu)(?:(?:level|lvl|stufe)\\s*(?:\\d+|max)\\b|aufgestiegen|level[\\s-]?up|leveled\\s+up|beigetreten|angenommen|verlassen|gek(?:\u00FC|ue)ndigt|gewechselt|entfernt|joined|left)");
+
     private static final Pattern JOBS_STATS_LINE = Pattern.compile(
             "(?imu)(?:[|:;#=\\-\\s]*)(?:\\b(?:Lv|Lvl|Level|Stufe)\\.?\\s*)?(\\d+|MAX)\\s+(?:for|f\u00FCr|als)\\s+(" + LETTERS + ")\\s*(?::(?:\\s*([0-9.,]+)\\s*/\\s*([0-9.,]+)(?:\\s*xp)?)?|$)");
 
@@ -77,7 +92,13 @@ public final class ArdaniaMessageParser {
             "(?iu)(?:Job|Beruf)\\s*:\\s*(" + LETTERS + ")\\s*[-:|]?\\s*(?:(?:Lv|Lvl|Level|Stufe)\\.?\\s*:?\\s*)?(\\d+|MAX)");
 
     private static final Pattern UNKNOWN_COMMAND_ERROR = Pattern.compile(
-            "(?iu)(?:Unknown\\s+(?:or\\s+incomplete\\s+)?command|Unbekannter\\s+(?:oder\\s+unvollst(?:\u00E4|ae)ndiger\\s+)?Befehl|Befehl\\s+unbekannt|befehl\\s+(?:wurde\\s+)?nicht\\s+gefunden|kein\\s+g(?:\u00FC|ue)ltiger\\s+befehl|See\\s+below\\s+for\\s+error|Siehe\\s+unten\\s+f(?:\u00FC|ue)r|Comando\\s+desconocido|Commande\\s+inconnue|<--\\[[^\\]]+\\]|(?:^|\\s)(?:geld|money|ardapoints(?:\\s+me)?|jobs(?:\\s+stats)?|ontime)<--|command\\s+does\\s+not\\s+exist|An\\s+error\\s+occurred\\s+while\\s+executing|dieser\\s+welt\\s+nicht|diesem\\s+server\\s+nicht|hier\\s+nicht\\s+(?:benutzen|verwenden|nutzen|erlaubt|verf\u00FCgbar|verfuegbar|m\u00F6glich|moeglich|ausf\u00FChren|ausfuehren|existiert)|existiert\\s+hier\\s+nicht|ardapoints\\s+me|fehler:\\s*der\\s*befehl)");
+            "(?iu)(?:Unknown\\s+(?:or\\s+incomplete\\s+)?command|Unbekannter\\s+(?:oder\\s+unvollst(?:\u00E4|ae)ndiger\\s+)?Befehl|Befehl\\s+unbekannt|befehl\\s+(?:wurde\\s+)?nicht\\s+gefunden|kein\\s+g(?:\u00FC|ue)ltiger\\s+befehl|See\\s+below\\s+for\\s+error|Siehe\\s+unten\\s+f(?:\u00FC|ue)r|Comando\\s+desconocido|Commande\\s+inconnue|<--\\[[^\\]]+\\]|(?:^|\\s)(?:geld|money|ardapoints(?:\\s+me)?|jobs(?:\\s+stats)?|ontime)<--|command\\s+does\\s+not\\s+exist|An\\s+error\\s+occurred\\s+while\\s+executing|dieser\\s+welt\\s+nicht|diesem\\s+server\\s+nicht|hier\\s+nicht\\s+(?:benutzen|verwenden|nutzen|erlaubt|verf\u00FCgbar|verfuegbar|m\u00F6glich|moeglich|ausf\u00FChren|ausfuehren|existiert)|existiert\\s+hier\\s+nicht|ardapoints\\s+me|fehler:\\s*der\\s*befehl|(?:du\\s+hast\\s+)?keine\\s+(?:berechtigung|rechte)|nicht\\s+berechtigt|du\\s+darfst\\s+diesen\\s+befehl\\s+nicht|(?:do\\s+not|don't)\\s+have\\s+permission|no\\s+permission|befehl\\s+(?:ist\\s+)?(?:hier\\s+|derzeit\\s+|aktuell\\s+)*(?:deaktiviert|gesperrt|nicht\\s+verf(?:\u00FC|ue)gbar|nicht\\s+erlaubt)|command\\s+(?:is\\s+)?(?:disabled|blocked|not\\s+available|not\\s+allowed)|(?:auf\\s+dem|im)\\s+fallback(?:-?server)?\\s+nicht)");
+
+    private static final Pattern FALLBACK_NOTICE = Pattern.compile(
+            "(?iu)^(?:\\[\\d{1,2}:\\d{2}(?::\\d{2})?\\]\\s*)?(?:\\[(?:Ardania[^\\]]*|System|Info|Server|Proxy|Bungee[^\\]]*|Fallback[^\\]]*)\\]\\s*)*(?:[*»>•\\-]+\\s*)?.*?(?:(?:auf\\s+den|mit\\s+dem|zum|im)\\s+fallback(?:[-\\s]?server)?|fallback(?:[-\\s]?server)?\\s+(?:verschoben|verbunden|weitergeleitet)|moved\\s+to\\s+(?:the\\s+)?fallback|connected\\s+to\\s+(?:the\\s+)?fallback).*$");
+
+    private static final Pattern PLAYER_CHAT_PREFIX = Pattern.compile(
+            "^(?:<[^>]+>|[\\p{L}\\d_]{1,32}\\s*:|\\[[^\\]]{1,24}\\]\\s*[\\p{L}\\d_]{1,32}\\s*:)");
 
     /**
      * Eine Zeile eines {@code /ontime}-Berichts. Bewusst an den Zeilenanfang und
@@ -108,6 +129,24 @@ public final class ArdaniaMessageParser {
     /** Spielername aus der {@code Name:}-Zeile eines {@code /ontime}-Berichts. */
     private static final Pattern ONTIME_NAME_LINE = Pattern.compile(
             "(?im)^[\\p{Z}\\s]*Name[\\p{Z}\\s]*:[\\p{Z}\\s]*([\\p{L}\\d_]{1,32})[\\p{Z}\\s]*$");
+
+    private static final Pattern AFK_LEADING_TIMESTAMP = Pattern.compile(
+            "^\\[\\d{1,2}:\\d{2}(?::\\d{2})?\\]\\s*");
+    private static final Pattern AFK_LEADING_PREFIX = Pattern.compile(
+            "(?i)^(?:\\[(?:AFK|Ardania[^\\]]*|System|Info|Server)\\]\\s*)+");
+    private static final Pattern AFK_LEADING_MARKER = Pattern.compile(
+            "^(?:[*»>•\\-★☆✦]+\\s*)+");
+    private static final Pattern AFK_SELF_TAG_PREFIX = Pattern.compile(
+            "^(?:\\[[^\\]]{1,24}\\]\\s*)+");
+
+    private static final Pattern AFK_SECOND_PERSON_ENTERED = Pattern.compile(
+            "(?iu)^(?:du\\s+bist\\s+(?:jetzt|nun|ab\\s+sofort)\\s+afk|du\\s+wurdest\\s+als\\s+afk\\s+markiert|you\\s+are\\s+now\\s+afk|you\\s+have\\s+been\\s+marked\\s+as\\s+afk)(?:[\\s.!?:(\\-].*)?$");
+    private static final Pattern AFK_SECOND_PERSON_EXITED = Pattern.compile(
+            "(?iu)^(?:du\\s+bist\\s+(?:jetzt\\s+|nun\\s+)?nicht\\s+mehr\\s+afk|you\\s+are\\s+(?:no\\s+longer\\s+afk|not\\s+afk\\s+anymore))(?:[\\s.!?:(\\-].*)?$");
+    private static final Pattern AFK_THIRD_PERSON_ENTERED = Pattern.compile(
+            "(?iu)^(?:ist\\s+(?:jetzt|nun|ab\\s+sofort)\\s+afk|wurde\\s+als\\s+afk\\s+markiert|is\\s+now\\s+afk|has\\s+been\\s+marked\\s+as\\s+afk)(?:[\\s.!?:(\\-].*)?$");
+    private static final Pattern AFK_THIRD_PERSON_EXITED = Pattern.compile(
+            "(?iu)^(?:ist\\s+(?:jetzt\\s+|nun\\s+)?nicht\\s+mehr\\s+afk|is\\s+(?:no\\s+longer\\s+afk|not\\s+afk\\s+anymore))(?:[\\s.!?:(\\-].*)?$");
 
     private final ArdaniaState state;
 
@@ -339,9 +378,73 @@ public final class ArdaniaMessageParser {
         if (rawMessage == null || rawMessage.isBlank()) return false;
         String m = normalize(rawMessage);
         return JOBS_NOTIFICATION.matcher(m).find()
+                && JOBS_STATE_CHANGE_NOTIFICATION.matcher(m).find()
                 && !JOBS_HEADER.matcher(m).find()
                 && !JOBS_STATS_LINE.matcher(m).find()
                 && !JOBS_QUEST_NOTIFICATION.matcher(m).find();
+    }
+
+    /**
+     * Erkennt serverseitige Hinweise auf eine Weiterleitung zum Fallback-Server.
+     * Spielernachrichten ({@code <Name> ...} oder {@code Name: ...}) werden ignoriert.
+     *
+     * @param rawMessage Roher Nachrichteninhalt
+     * @return {@code true} bei erkannter Fallback-Weiterleitungsmeldung
+     */
+    public boolean isFallbackNotice(String rawMessage) {
+        if (rawMessage == null || rawMessage.isBlank()) return false;
+        String norm = normalize(rawMessage);
+        String withoutTs = AFK_LEADING_TIMESTAMP.matcher(norm).replaceFirst("").trim();
+        if (PLAYER_CHAT_PREFIX.matcher(withoutTs).find()) {
+            return false;
+        }
+        return FALLBACK_NOTICE.matcher(norm).matches();
+    }
+
+    /**
+     * Erkennt ausschliesslich serverseitige AFK-Statusaenderungen fuer den eigenen Spieler.
+     *
+     * <p>Nachrichten anderer Spieler (z. B. {@code * MaxMustermann ist nicht mehr AFK})
+     * sowie Spielernachrichten ({@code <Name> ...} oder {@code Name: ...}) werden
+     * absichtlich ignoriert.</p>
+     *
+     * @param rawMessage     Roher Nachrichteninhalt
+     * @param selfPlayerName Name des lokalen Spielers (kann {@code null} sein)
+     * @return Erkanntes AFK-Ereignis oder {@link AfkChatEvent#NONE}
+     */
+    public AfkChatEvent detectAfkStatusChange(String rawMessage, String selfPlayerName) {
+        if (rawMessage == null || rawMessage.isBlank()) {
+            return AfkChatEvent.NONE;
+        }
+        String remainder = normalize(rawMessage);
+        remainder = AFK_LEADING_TIMESTAMP.matcher(remainder).replaceFirst("").trim();
+        remainder = AFK_LEADING_PREFIX.matcher(remainder).replaceFirst("").trim();
+        remainder = AFK_LEADING_MARKER.matcher(remainder).replaceFirst("").trim();
+
+        if (AFK_SECOND_PERSON_ENTERED.matcher(remainder).matches()) {
+            return AfkChatEvent.ENTERED;
+        }
+        if (AFK_SECOND_PERSON_EXITED.matcher(remainder).matches()) {
+            return AfkChatEvent.EXITED;
+        }
+
+        if (selfPlayerName != null && !selfPlayerName.isBlank()) {
+            String selfName = selfPlayerName.trim();
+            String afterTags = AFK_SELF_TAG_PREFIX.matcher(remainder).replaceFirst("").trim();
+            if (afterTags.length() > selfName.length()
+                    && afterTags.regionMatches(true, 0, selfName, 0, selfName.length())
+                    && Character.isWhitespace(afterTags.charAt(selfName.length()))) {
+                String rest = afterTags.substring(selfName.length()).trim();
+                if (AFK_THIRD_PERSON_ENTERED.matcher(rest).matches()) {
+                    return AfkChatEvent.ENTERED;
+                }
+                if (AFK_THIRD_PERSON_EXITED.matcher(rest).matches()) {
+                    return AfkChatEvent.EXITED;
+                }
+            }
+        }
+
+        return AfkChatEvent.NONE;
     }
 
     /**

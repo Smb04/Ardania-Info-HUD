@@ -42,9 +42,10 @@ public final class ArdaniaChatListener {
      * Registriert alle Fabric-Chat-, Befehls- und Client-Command-Listener (inkl. {@code /ardaniahud}).
      */
     public void register() {
-        ClientReceiveMessageEvents.ALLOW_GAME.register(this::onAllowGameMessage);
+        ClientReceiveMessageEvents.ALLOW_GAME.register((message, overlay) ->
+                onIncomingMessage(message, overlay, true));
         ClientReceiveMessageEvents.ALLOW_CHAT.register((message, signedMessage, sender, params, receptionTimestamp) ->
-                onAllowGameMessage(message, false));
+                onIncomingMessage(message, false, false));
         ClientSendMessageEvents.CHAT.register(message ->
                 ArdaniaSyncManager.getInstance().onPlayerChatMessage());
         ClientSendMessageEvents.COMMAND.register(command ->
@@ -81,12 +82,12 @@ public final class ArdaniaChatListener {
 
         ClientSendMessageEvents.ALLOW_COMMAND.register(command -> {
             if (command != null) {
-                String cmd = command.trim().toLowerCase(java.util.Locale.ROOT);
-                if (cmd.equals("afk")) {
+                if (ArdaniaSyncManager.isAfkCommand(command)) {
                     Minecraft client = Minecraft.getInstance();
-                    ArdaniaSyncManager.getInstance().onAfkCommand(client.player);
+                    ArdaniaSyncManager.getInstance().onAfkCommandFromEvent(command, client.player);
                     return true;
                 }
+                String cmd = command.trim().toLowerCase(java.util.Locale.ROOT);
                 if (cmd.equals("ardaniahud edit")) {
                     ArdaniaClientMod.requestOpenScreen(new ArdaniaHudEditorScreen(null));
                     return false;
@@ -157,6 +158,8 @@ public final class ArdaniaChatListener {
                 + ", jobs=" + (detection != null && detection.jobsAvailable())
                 + ", kreativ=" + (detection != null && detection.creative()) + ")");
         lines.add("§eOverride: §f" + config.serverTypeOverride);
+        lines.add("§eAFK-Schutz: §f" + (sync.isAfkActive() ? "aktiv" : "inaktiv")
+                + " §7(spielerAfk=" + sync.isPlayerAfk() + ")");
         lines.add("§eGesperrte Befehle (Welt): §f"
                 + (sync.getBlockedCommandsForTesting().isEmpty() ? "keine" : sync.getBlockedCommandsForTesting()));
         lines.add("§eBefehls-Queue: §f"
@@ -277,7 +280,7 @@ public final class ArdaniaChatListener {
         return builder.toString();
     }
 
-    private boolean onAllowGameMessage(Component message, boolean overlay) {
+    private boolean onIncomingMessage(Component message, boolean overlay, boolean systemMessage) {
         Minecraft client = Minecraft.getInstance();
         if (!ArdaniaClientMod.isOnArdania(client)) {
             return true;
@@ -296,7 +299,7 @@ public final class ArdaniaChatListener {
             if (overlay && this.parser.isActionBarIncome(raw)) {
                 ArdaniaSyncManager.getInstance().triggerMoneySync();
                 ArdaniaState.getInstance().notifyStatUpdated();
-            } else if (!overlay && this.parser.isJobNotification(raw)) {
+            } else if (!overlay && !foreignQuery && this.parser.isJobNotification(raw)) {
                 ArdaniaSyncManager.getInstance().triggerJobsSync();
                 ArdaniaState.getInstance().notifyStatUpdated();
             } else if (!overlay && this.parser.isVoteNotification(raw)) {
@@ -304,9 +307,14 @@ public final class ArdaniaChatListener {
                 ArdaniaState.getInstance().notifyStatUpdated();
             }
 
-            if (!overlay) {
-                String lower = raw.toLowerCase(java.util.Locale.ROOT);
-                if (lower.contains("nicht mehr afk") || lower.contains("no longer afk")) {
+            if (!overlay && systemMessage) {
+                if (this.parser.isFallbackNotice(raw)) {
+                    ArdaniaSyncManager.getInstance().onFallbackDetected();
+                }
+                ArdaniaMessageParser.AfkChatEvent afkEvent = this.parser.detectAfkStatusChange(raw, selfName);
+                if (afkEvent == ArdaniaMessageParser.AfkChatEvent.ENTERED) {
+                    ArdaniaSyncManager.getInstance().onServerAfkEntered(client.player);
+                } else if (afkEvent == ArdaniaMessageParser.AfkChatEvent.EXITED) {
                     ArdaniaSyncManager.getInstance().exitAfkState();
                 }
             }

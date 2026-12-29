@@ -1,10 +1,24 @@
-# Ardania Info HUD – v2.0.1 für Minecraft 26.x
+# Ardania Info HUD – v2.0.2 für Minecraft 26.x
 
 **Release-Train:** 26.x · **Minecraft:** 26.2 – 26.3 · **Loader:** Fabric · **Java:** 25+
-**Datei:** `ardania-info-hud-mc26.x-2.0.1.jar`
+**Datei:** `ardania-info-hud-mc26.x-2.0.2.jar`
 
 > Dieses Release wird unabhängig vom 1.21.x-Release veröffentlicht.
 > Der 1.21.x-Build hat eigene Hinweise: [`RELEASE_NOTES_MC1.21.x.md`](https://github.com/Smb04/Ardania-Info-HUD/blob/master/RELEASE_NOTES_MC1.21.x.md).
+
+## 🔧 Neu in v2.0.2 (Hotfix)
+
+### 🇩🇪 Behoben
+* **AFK-Schutz & LabyMod-Fix:** Ausgehende AFK-Befehle (inkl. Aliase, Gründe und LabyMod AutoText/Hotkeys) werden über `ConnectionMixin` direkt auf Paketebene abgefangen. Nur eindeutige Systemmeldungen für den *eigenen* Spieler ändern den lokalen AFK-Status; eine 10 s-Grace-Periode, blockierte passive Trigger und Reset bei Join/Disconnect garantieren, dass im AFK/Auto-AFK keine Befehle bis zur Bewegung gesendet werden.
+* **`/jobs`-Trigger geschärft:** `isJobNotification()` verlangt echte Statusänderungen (Level-Up, `MAX`, angenommen/verlassen usw.); bei laufender Fremdabfrage wird kein Hintergrund-Sync ausgelöst; eigene manuelle Abfragen aktualisieren den Sync-Zeitstempel.
+* **Fallback-Server-Schutz:** Frische Tablisten-Prüfung nach Weltwechseln, sofortige `[F]`-/Fallback-Erkennung (inkl. `Lobby`, `Wartelobby`, `Limbo`), `/ontime`-Block bei fehlenden Ardania-Befehlen und auf **5 s** erweiterte Fehler-/Berechtigungs-Stummschaltung.
+
+### 🇬🇧 Fixed
+* **AFK Protection & LabyMod Fix:** Outgoing AFK commands (including aliases, reasons, and LabyMod AutoText/hotkeys) are now intercepted at the packet level via `ConnectionMixin`. Only unambiguous system messages for the *local* player update AFK state; a 10 s command grace period, blocked passive triggers, and join/disconnect resets ensure zero commands are sent during AFK/auto-AFK until you move.
+* **Tighter `/jobs` Triggers:** `isJobNotification()` requires real state changes (level-up, `MAX`, joined/left, etc.); background sync is skipped during active foreign queries; own manual queries refresh the sync timestamp.
+* **Fallback Server Protection:** Stale tab-list headers are ignored after world switches, `[F]`/Fallback signals (including `Lobby`, `Wartelobby`, `Limbo`) switch immediately, `/ontime` is blocked when Ardania commands are absent, and error/permission suppression is extended to **5 s**.
+
+---
 
 ## 🔧 Neu in v2.0.1 (Hotfix)
 
@@ -146,17 +160,17 @@ Version **2.0.0** ist der bisher größte Meilenstein für das **Ardania Info HU
 1. Fabric Loader für **26.2** oder **26.3** installieren.
 2. Fabric API in den `mods`-Ordner legen.
 3. *(Empfohlen)* ModMenu installieren.
-4. `ardania-info-hud-mc26.x-2.0.1.jar` nach `.minecraft/mods` kopieren.
+4. `ardania-info-hud-mc26.x-2.0.2.jar` nach `.minecraft/mods` kopieren.
 
-**Enthaltene Datei:** `ardania-info-hud-mc26.x-2.0.1.jar` *(Java 25+)*
+**Enthaltene Datei:** `ardania-info-hud-mc26.x-2.0.2.jar` *(Java 25+)*
 
 ---
 
 ## ✅ Release-Metadaten
 
-* **Version:** `2.0.1`
+* **Version:** `2.0.2`
 * **Release-Train:** `mc26.x`
 * **Minecraft:** `26.2`, `26.3`
 * **Loader:** Fabric
 * **Java:** 25+
-* **Build:** separat gebaut und getestet, 86 Unit-Tests grün.
+* **Build:** separat gebaut und getestet, 98 Unit-Tests grün.

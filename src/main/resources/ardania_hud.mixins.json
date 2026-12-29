@@ -4,7 +4,8 @@
 	"package": "de.ardania.hud.mixin",
 	"compatibilityLevel": "${mixin_java}",
 	"client": [
-		"ClientPacketListenerMixin"
+		"ClientPacketListenerMixin",
+		"ConnectionMixin"
 	],
 	"injectors": {
 		"defaultRequire": 1

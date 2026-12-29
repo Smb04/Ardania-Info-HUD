@@ -17,6 +17,7 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.Locale;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * Verwaltet die passive, ratenbegrenzte Synchronisation mit dem Server Ardania.de.
@@ -76,7 +77,7 @@ public final class ArdaniaSyncManager {
     private static final long AUTO_SYNC_SUPPRESSION_WINDOW_MS = 4_000;
     private static final long ONTIME_SUPPRESSION_WINDOW_MS = 8_000;
     private static final long ONTIME_BLOCK_TAIL_WINDOW_MS = 1_500;
-    private static final long ERROR_SUPPRESSION_WINDOW_MS = 3_000;
+    private static final long ERROR_SUPPRESSION_WINDOW_MS = 5_000;
     private static final long MANUAL_CMD_GRACE_PERIOD_MS = 2_500;
     private static final long SCREEN_CLOSE_GRACE_PERIOD_MS = 2_500;
     private static final long FOREIGN_PLAYER_QUERY_WINDOW_MS = 15_000;
@@ -84,8 +85,18 @@ public final class ArdaniaSyncManager {
     private static final long JOBS_COOLDOWN_MS = 10_000;
     private static final long POINTS_TRIGGER_COOLDOWN_MS = 5_000;
     private static final long AFK_TIMEOUT_MS = 5 * 60_000L;
+    private static final long AFK_COMMAND_GRACE_MS = 10_000L;
+    private static final long AFK_EVENT_DEDUP_WINDOW_MS = 250L;
     private static final double AFK_MOVEMENT_THRESHOLD = 10.0;
     private static final double AFK_MOVEMENT_THRESHOLD_SQ = AFK_MOVEMENT_THRESHOLD * AFK_MOVEMENT_THRESHOLD;
+
+    private static final Pattern MULTI_SPACE = Pattern.compile("\\s+");
+    private static final Pattern AFK_COMMAND_PATTERN = Pattern.compile(
+            "^(?:[a-z0-9_.-]+:)?(?:e?afk|away)(?:\\s+.*)?$");
+    private static final Pattern CMI_AFK_COMMAND_PATTERN = Pattern.compile(
+            "^cmi\\s+afk(?:\\s+.*)?$");
+    private static final Pattern AFK_REASON_PATTERN = Pattern.compile(
+            "^(?:(?:[a-z0-9_.-]+:)?(?:e?afk|away)|cmi\\s+afk)\\s+\\S.*$");
 
     /** Mindestabstand zwischen zwei Erkennungsrunden (ausser der Header aendert sich). */
     private static final long DETECTION_THROTTLE_MS = 500L;
@@ -96,6 +107,9 @@ public final class ArdaniaSyncManager {
     private double afkStartX = Double.NaN;
     private double afkStartY = Double.NaN;
     private double afkStartZ = Double.NaN;
+    private long afkCommandGraceUntil = 0L;
+    private String lastAfkEventCommand = null;
+    private long lastAfkEventTime = 0L;
 
     private long lastMoneySyncTime = 0;
     private long lastPointsSyncTime = 0;
@@ -140,6 +154,7 @@ public final class ArdaniaSyncManager {
     private java.util.function.LongSupplier timeSupplier = System::currentTimeMillis;
 
     private Object lastKnownLevel = null;
+    private long lastLevelChangeTime = 0L;
     private ServerType currentServerType = ServerType.UNKNOWN;
     private final Set<String> blockedCommandsOnCurrentWorld = new HashSet<>();
     private final Deque<String> commandQueue = new ArrayDeque<>();
@@ -223,6 +238,74 @@ public final class ArdaniaSyncManager {
     }
 
     /**
+     * Normalisiert einen Chatbefehl (ohne fuehrendes '/', kleingeschrieben,
+     * mehrfache Leerzeichen zusammengefasst).
+     *
+     * @param rawCommand Roher Befehlsstring
+     * @return Normalisierter Befehl ohne fuehrendes {@code /}
+     */
+    public static String normalizeCommand(String rawCommand) {
+        if (rawCommand == null) {
+            return "";
+        }
+        String cmd = rawCommand.trim();
+        if (cmd.startsWith("/")) {
+            cmd = cmd.substring(1).trim();
+        }
+        if (cmd.isEmpty()) {
+            return "";
+        }
+        return MULTI_SPACE.matcher(cmd).replaceAll(" ").toLowerCase(Locale.ROOT);
+    }
+
+    /**
+     * Prueft, ob der gegebene Befehl ein AFK-Befehl ist (inkl. gaengiger Aliase und Grund-Argumenten).
+     *
+     * @param rawCommand Roher Befehlsstring
+     * @return {@code true} bei einem AFK-Befehl
+     */
+    public static boolean isAfkCommand(String rawCommand) {
+        String cmd = normalizeCommand(rawCommand);
+        if (cmd.isEmpty()) {
+            return false;
+        }
+        return AFK_COMMAND_PATTERN.matcher(cmd).matches()
+                || CMI_AFK_COMMAND_PATTERN.matcher(cmd).matches();
+    }
+
+    /**
+     * Prueft, ob ein AFK-Befehl einen Grund bzw. ein Argument mitliefert (z. B. {@code /afk essen}).
+     *
+     * @param rawCommand Roher Befehlsstring
+     * @return {@code true}, falls ein Grund-Argument angegeben wurde
+     */
+    public static boolean hasAfkReason(String rawCommand) {
+        String cmd = normalizeCommand(rawCommand);
+        if (cmd.isEmpty()) {
+            return false;
+        }
+        return AFK_REASON_PATTERN.matcher(cmd).matches();
+    }
+
+    private void resetAfkState() {
+        this.afkActive = false;
+        this.afkStartX = Double.NaN;
+        this.afkStartY = Double.NaN;
+        this.afkStartZ = Double.NaN;
+        this.afkCommandGraceUntil = 0L;
+        this.lastAfkEventCommand = null;
+        this.lastAfkEventTime = 0L;
+    }
+
+    private boolean isInAfkCommandGrace(long now) {
+        return this.afkCommandGraceUntil > 0L && now < this.afkCommandGraceUntil;
+    }
+
+    private boolean isAfkProtected(long now) {
+        return this.afkActive || isPlayerAfk() || isInAfkCommandGrace(now);
+    }
+
+    /**
      * Aktiviert den AFK-Schutz und speichert die Ausgangsposition des Spielers.
      *
      * @param x X-Koordinate beim Start von /afk
@@ -238,6 +321,7 @@ public final class ArdaniaSyncManager {
         this.pendingMoneyQuery = false;
         this.pendingPointsQuery = false;
         this.pendingJobsQuery = false;
+        this.pendingInitialJoinSync = false;
     }
 
     /**
@@ -248,7 +332,29 @@ public final class ArdaniaSyncManager {
         this.afkStartX = Double.NaN;
         this.afkStartY = Double.NaN;
         this.afkStartZ = Double.NaN;
+        this.afkCommandGraceUntil = 0L;
         this.lastActivityTime = now();
+    }
+
+    /**
+     * Reagiert auf eine eindeutige serverseitige AFK-Startmeldung fuer den eigenen Spieler.
+     *
+     * @param player Lokaler Spieler zur Aktualisierung der Ankerkoordinaten
+     */
+    public synchronized void onServerAfkEntered(Player player) {
+        this.commandQueue.clear();
+        this.pendingMoneyQuery = false;
+        this.pendingPointsQuery = false;
+        this.pendingJobsQuery = false;
+        this.pendingInitialJoinSync = false;
+
+        if (player != null) {
+            if (!this.afkActive || Double.isNaN(this.afkStartX) || isInAfkCommandGrace(now())) {
+                enterAfkState(player.getX(), player.getY(), player.getZ());
+            }
+        } else {
+            this.afkActive = true;
+        }
     }
 
     /**
@@ -276,19 +382,81 @@ public final class ArdaniaSyncManager {
     }
 
     /**
+     * Behandelt einen AFK-Befehl, der ueber das Fabric-Command-Event gemeldet wurde,
+     * und merkt ihn kurzzeitig zur Deduplizierung mit dem Paket-Hook vor.
+     *
+     * @param rawCommand Ausgefuehrter Befehl
+     * @param player     Lokaler Spieler zur Ermittlung der Koordinaten
+     */
+    public synchronized void onAfkCommandFromEvent(String rawCommand, Player player) {
+        this.lastAfkEventCommand = normalizeCommand(rawCommand);
+        this.lastAfkEventTime = now();
+        onAfkCommand(rawCommand, player);
+    }
+
+    /**
+     * Behandelt das Senden eines AFK-Befehls (inkl. optionalem Grund oder Alias).
+     *
+     * @param rawCommand Ausgefuehrter Befehl
+     * @param player     Lokaler Spieler zur Ermittlung der Koordinaten
+     */
+    public synchronized void onAfkCommand(String rawCommand, Player player) {
+        long now = now();
+        this.commandQueue.clear();
+        this.pendingMoneyQuery = false;
+        this.pendingPointsQuery = false;
+        this.pendingJobsQuery = false;
+        this.pendingInitialJoinSync = false;
+        this.afkCommandGraceUntil = now + AFK_COMMAND_GRACE_MS;
+
+        if (hasAfkReason(rawCommand) || !this.afkActive) {
+            if (player != null) {
+                enterAfkState(player.getX(), player.getY(), player.getZ());
+            } else {
+                this.afkActive = true;
+            }
+        } else {
+            this.afkActive = false;
+            this.afkStartX = Double.NaN;
+            this.afkStartY = Double.NaN;
+            this.afkStartZ = Double.NaN;
+            this.lastActivityTime = now;
+        }
+    }
+
+    /**
      * Behandelt das Senden des Befehls {@code /afk}.
      *
      * @param player Lokaler Spieler zur Ermittlung der Koordinaten
      */
     public synchronized void onAfkCommand(Player player) {
-        if (this.afkActive) {
-            exitAfkState();
-        } else if (player != null) {
-            enterAfkState(player.getX(), player.getY(), player.getZ());
-        } else {
-            this.afkActive = true;
-            this.commandQueue.clear();
+        onAfkCommand("afk", player);
+    }
+
+    /**
+     * Verarbeitet ausgehende Befehlspakete auf Verbindungsebene (inkl. LabyMod-Bypasses).
+     *
+     * @param rawCommand Ausgehendes Kommando ohne fuehrendes {@code /}
+     * @param player     Lokaler Spieler zur Ermittlung der Koordinaten
+     */
+    public synchronized void onOutgoingCommandPacket(String rawCommand, Player player) {
+        if (this.sendingAutoCommand || rawCommand == null) {
+            return;
         }
+        String norm = normalizeCommand(rawCommand);
+        if (norm.isEmpty()) {
+            return;
+        }
+        if (isAfkCommand(norm)) {
+            long now = now();
+            if (norm.equals(this.lastAfkEventCommand)
+                    && (now - this.lastAfkEventTime) <= AFK_EVENT_DEDUP_WINDOW_MS) {
+                this.lastAfkEventCommand = null;
+            } else {
+                onAfkCommand(norm, player);
+            }
+        }
+        onPlayerManualCommand(norm);
     }
 
     /**
@@ -311,30 +479,36 @@ public final class ArdaniaSyncManager {
      * Merkt einen verzoegerten Abgleich des Euronen-Kontostands ({@code /geld}) vor.
      */
     public synchronized void triggerMoneySync() {
+        if (isAfkProtected(now())) {
+            return;
+        }
         if (!this.commandQueue.contains("geld")) {
             this.pendingMoneyQuery = true;
         }
-        this.lastActivityTime = now();
     }
 
     /**
      * Merkt einen verzoegerten Abgleich der ArdaPoints ({@code /ardapoints me}) vor.
      */
     public synchronized void triggerPointsSync() {
+        if (isAfkProtected(now())) {
+            return;
+        }
         if (!this.commandQueue.contains("ardapoints me")) {
             this.pendingPointsQuery = true;
         }
-        this.lastActivityTime = now();
     }
 
     /**
      * Merkt einen verzoegerten Abgleich der Job-Statistiken ({@code /jobs stats}) vor.
      */
     public synchronized void triggerJobsSync() {
+        if (isAfkProtected(now())) {
+            return;
+        }
         if (!this.commandQueue.contains("jobs stats")) {
             this.pendingJobsQuery = true;
         }
-        this.lastActivityTime = now();
     }
 
     /**
@@ -342,9 +516,11 @@ public final class ArdaniaSyncManager {
      */
     public synchronized void onServerJoin() {
         long currentNow = now();
+        resetAfkState();
         this.pendingInitialJoinSync = true;
         this.joinTimestamp = currentNow;
         this.lastActivityTime = currentNow;
+        this.lastLevelChangeTime = 0L;
         this.blockedCommandsOnCurrentWorld.clear();
         resetDetectionState();
     }
@@ -353,6 +529,7 @@ public final class ArdaniaSyncManager {
      * Setzt den Synchronisations- und Erkennungszustand beim Verlassen des Servers zurueck.
      */
     public synchronized void onServerDisconnect() {
+        resetAfkState();
         this.commandQueue.clear();
         this.blockedCommandsOnCurrentWorld.clear();
         this.pendingMoneyQuery = false;
@@ -360,6 +537,7 @@ public final class ArdaniaSyncManager {
         this.pendingJobsQuery = false;
         this.pendingInitialJoinSync = false;
         this.lastKnownLevel = null;
+        this.lastLevelChangeTime = 0L;
         this.lastScreenOpenTime = 0;
         this.lastChatActivityTime = 0;
         this.ontimeBlockSuppressUntil = 0;
@@ -367,6 +545,20 @@ public final class ArdaniaSyncManager {
         this.foreignJobsHeaderActiveUntil = 0;
         resetDetectionState();
         TabListSnapshot.reset();
+    }
+
+    /**
+     * Schaltet sofort in den Fallback-Modus um und verwirft alle offenen Hintergrundabfragen.
+     */
+    public synchronized void onFallbackDetected() {
+        this.currentServerType = ServerType.FALLBACK;
+        this.candidateServerType = ServerType.UNKNOWN;
+        this.candidateConfirmations = 0;
+        this.commandQueue.clear();
+        this.pendingMoneyQuery = false;
+        this.pendingPointsQuery = false;
+        this.pendingJobsQuery = false;
+        this.pendingInitialJoinSync = false;
     }
 
     private long now() {
@@ -385,6 +577,7 @@ public final class ArdaniaSyncManager {
         long now = now();
         ClientPacketListener conn = client.getConnection();
         if (conn == null || client.player == null || !ArdaniaClientMod.isOnArdania(client)) {
+            resetAfkState();
             this.commandQueue.clear();
             this.blockedCommandsOnCurrentWorld.clear();
             this.pendingMoneyQuery = false;
@@ -392,6 +585,7 @@ public final class ArdaniaSyncManager {
             this.pendingJobsQuery = false;
             this.pendingInitialJoinSync = false;
             this.lastKnownLevel = null;
+            this.lastLevelChangeTime = 0L;
             resetDetectionState();
             return;
         }
@@ -399,10 +593,20 @@ public final class ArdaniaSyncManager {
         if (client.level != null && client.level != this.lastKnownLevel) {
             boolean wasInWorld = (this.lastKnownLevel != null);
             this.lastKnownLevel = client.level;
+            this.lastLevelChangeTime = now;
+            this.lastDetectionRunTime = 0L;
+            this.commandQueue.clear();
             this.blockedCommandsOnCurrentWorld.clear();
-            if (wasInWorld && ArdaniaConfig.getInstance().autoSyncOnJoin) {
-                this.pendingInitialJoinSync = true;
-                this.joinTimestamp = now;
+            this.pendingMoneyQuery = false;
+            this.pendingPointsQuery = false;
+            this.pendingJobsQuery = false;
+            if (wasInWorld) {
+                this.candidateServerType = ServerType.UNKNOWN;
+                this.candidateConfirmations = 0;
+                if (ArdaniaConfig.getInstance().autoSyncOnJoin) {
+                    this.pendingInitialJoinSync = true;
+                    this.joinTimestamp = now;
+                }
             }
         }
 
@@ -412,6 +616,7 @@ public final class ArdaniaSyncManager {
             this.pendingMoneyQuery = false;
             this.pendingPointsQuery = false;
             this.pendingJobsQuery = false;
+            this.pendingInitialJoinSync = false;
             return;
         }
 
@@ -424,21 +629,32 @@ public final class ArdaniaSyncManager {
                 this.pendingMoneyQuery = false;
                 this.pendingPointsQuery = false;
                 this.pendingJobsQuery = false;
+                this.pendingInitialJoinSync = false;
                 return;
             }
         }
 
         updatePlayerActivity(client.player, now);
 
+        boolean screenOpen = isAnyScreenOpen(client);
+        if (screenOpen) {
+            this.lastScreenOpenTime = now;
+        }
+
+        if (isPlayerAfk() || isInAfkCommandGrace(now)) {
+            this.commandQueue.clear();
+            this.pendingMoneyQuery = false;
+            this.pendingPointsQuery = false;
+            this.pendingJobsQuery = false;
+            this.pendingInitialJoinSync = false;
+            return;
+        }
+
         if (this.pendingInitialJoinSync && (now - this.joinTimestamp >= 2_500)) {
             this.pendingInitialJoinSync = false;
             forceFullSync(client);
         }
 
-        boolean screenOpen = isAnyScreenOpen(client);
-        if (screenOpen) {
-            this.lastScreenOpenTime = now;
-        }
         boolean interactionCooldownActive = screenOpen
                 || (this.lastScreenOpenTime > 0 && (now - this.lastScreenOpenTime) < SCREEN_CLOSE_GRACE_PERIOD_MS)
                 || (this.lastAnyManualCommandTime > 0 && (now - this.lastAnyManualCommandTime) < MANUAL_CMD_GRACE_PERIOD_MS)
@@ -482,10 +698,6 @@ public final class ArdaniaSyncManager {
             queueCommand("jobs stats");
             this.lastJobsSyncTime = now;
             this.pendingJobsQuery = false;
-        }
-
-        if (isPlayerAfk()) {
-            return;
         }
 
         if (now - this.lastPointsSyncTime >= pointsInterval) {
@@ -542,7 +754,7 @@ public final class ArdaniaSyncManager {
             return;
         }
 
-        if (this.afkActive) {
+        if (this.afkActive || isPlayerAfk() || isInAfkCommandGrace(now)) {
             return;
         }
 
@@ -568,7 +780,7 @@ public final class ArdaniaSyncManager {
     }
 
     private void queueCommand(String cmd) {
-        if (this.afkActive || this.currentServerType == ServerType.FALLBACK) {
+        if (this.afkActive || isPlayerAfk() || this.currentServerType == ServerType.FALLBACK) {
             return;
         }
         if (this.blockedCommandsOnCurrentWorld.contains(cmd)) {
@@ -623,7 +835,7 @@ public final class ArdaniaSyncManager {
             return;
         }
 
-        if (detection.confidence() >= IMMEDIATE_ACCEPT_CONFIDENCE) {
+        if (detected == ServerType.FALLBACK || detection.confidence() >= IMMEDIATE_ACCEPT_CONFIDENCE) {
             acceptServerType(detected, now);
             return;
         }
@@ -746,9 +958,12 @@ public final class ArdaniaSyncManager {
         boolean moneyAvailable = isCommandSupportedByServer(conn, "geld");
         boolean jobsAvailable = isCommandSupportedByServer(conn, "jobs stats");
 
+        boolean headerFresh = this.lastLevelChangeTime <= 0L
+                || TabListSnapshot.getLastPacketAt() >= this.lastLevelChangeTime;
+
         ArdaniaServerDetector.Input input = new ArdaniaServerDetector.Input(
-                TabListSnapshot.getHeader(),
-                TabListSnapshot.getFooter(),
+                headerFresh ? TabListSnapshot.getHeader() : "",
+                headerFresh ? TabListSnapshot.getFooter() : "",
                 tagCounts,
                 new ArrayList<>(sameWorldTags),
                 untaggedOthers,
@@ -814,10 +1029,22 @@ public final class ArdaniaSyncManager {
         // Befehle wie "ontime", die haeufig als BungeeCord/Proxy-Befehle existieren
         // und nicht im Downstream-Brigadier-Baum des Spigot-Servers deklariert sind,
         // duerfen nicht faelschlicherweise vor dem ersten Senden geblockt werden.
+        // Wenn der Baum bereit ist, aber keiner der Ardania-Befehle existiert, sind wir
+        // hoechstwahrscheinlich auf dem Fallback-Server -> nicht absenden.
         if ("ontime".equalsIgnoreCase(baseCmd) || "playtime".equalsIgnoreCase(baseCmd) || "spielzeit".equalsIgnoreCase(baseCmd)) {
+            if (isCommandTreeReady(conn)
+                    && !hasRootCommand(conn, "geld")
+                    && !hasRootCommand(conn, "jobs")
+                    && !hasRootCommand(conn, "ardapoints")) {
+                return false;
+            }
             return true;
         }
 
+        return hasRootCommand(conn, baseCmd);
+    }
+
+    private static boolean hasRootCommand(ClientPacketListener conn, String baseCmd) {
         try {
             var dispatcher = conn.getCommands();
             if (dispatcher == null || dispatcher.getRoot() == null) {
@@ -918,6 +1145,12 @@ public final class ArdaniaSyncManager {
      */
     public synchronized boolean dispatchNextCommand(java.util.function.Consumer<String> dispatcher, java.util.function.Predicate<String> supportCheck) {
         long now = now();
+        if (this.afkActive || isPlayerAfk() || isInAfkCommandGrace(now) || this.currentServerType == ServerType.FALLBACK) {
+            if (this.afkActive || isPlayerAfk()) {
+                this.commandQueue.clear();
+            }
+            return false;
+        }
         if (this.commandQueue.isEmpty()) {
             return false;
         }
@@ -930,6 +1163,10 @@ public final class ArdaniaSyncManager {
         }
         if (supportCheck != null && !supportCheck.test(cmd)) {
             this.blockedCommandsOnCurrentWorld.add(cmd);
+            if (this.blockedCommandsOnCurrentWorld.contains("geld")
+                    && this.blockedCommandsOnCurrentWorld.contains("jobs stats")) {
+                onFallbackDetected();
+            }
             return false;
         }
         recordAutoCommandSent(cmd, now);
@@ -952,7 +1189,9 @@ public final class ArdaniaSyncManager {
     public synchronized void onPlayerChatMessage() {
         long now = now();
         this.lastChatActivityTime = now;
-        this.lastActivityTime = now;
+        if (!this.afkActive) {
+            this.lastActivityTime = now;
+        }
     }
 
     /**
@@ -974,7 +1213,7 @@ public final class ArdaniaSyncManager {
         }
         long now = now();
         this.lastAnyManualCommandTime = now;
-        if (!cmd.equals("afk")) {
+        if (!isAfkCommand(cmd) && !this.afkActive) {
             this.lastActivityTime = now;
         }
 
@@ -983,6 +1222,7 @@ public final class ArdaniaSyncManager {
             String rest = cmd.replaceFirst("^(?:geld|money|bal)\\s*", "");
             if (rest.isEmpty()) {
                 this.lastManualMoneyCmdTime = now;
+                this.lastMoneySyncTime = now;
                 this.commandQueue.remove("geld");
                 this.pendingMoneyQuery = false;
             } else {
@@ -994,6 +1234,7 @@ public final class ArdaniaSyncManager {
             String rest = cmd.replaceFirst("^(?:ardapoints|points|ap)\\s*", "");
             if (rest.isEmpty() || rest.equals("me")) {
                 this.lastManualPointsCmdTime = now;
+                this.lastPointsSyncTime = now;
                 this.commandQueue.remove("ardapoints me");
                 this.pendingPointsQuery = false;
             } else {
@@ -1003,6 +1244,7 @@ public final class ArdaniaSyncManager {
             String rest = cmd.replaceFirst("^jobs\\s*", "");
             if (rest.isEmpty() || rest.equals("stats")) {
                 this.lastManualJobsCmdTime = now;
+                this.lastJobsSyncTime = now;
                 this.commandQueue.remove("jobs stats");
                 this.pendingJobsQuery = false;
             } else if (rest.startsWith("stats ")) {
@@ -1014,6 +1256,7 @@ public final class ArdaniaSyncManager {
             String rest = cmd.replaceFirst("^(?:ontime|playtime|spielzeit)\\s*", "");
             if (rest.isEmpty()) {
                 this.lastManualOntimeCmdTime = now;
+                this.lastOntimeSyncTime = now;
                 this.commandQueue.remove("ontime");
             } else {
                 this.lastForeignPlayerQueryTime = now;
@@ -1123,8 +1366,9 @@ public final class ArdaniaSyncManager {
                 }
                 if (this.blockedCommandsOnCurrentWorld.contains("geld")
                         && this.blockedCommandsOnCurrentWorld.contains("jobs stats")) {
+                    onFallbackDetected();
+                } else if (this.currentServerType == ServerType.FALLBACK) {
                     this.commandQueue.clear();
-                    this.currentServerType = ServerType.FALLBACK;
                 }
                 return true;
             }
@@ -1246,6 +1490,7 @@ public final class ArdaniaSyncManager {
         this.pendingInitialJoinSync = false;
         this.joinTimestamp = 0;
         this.lastKnownLevel = null;
+        this.lastLevelChangeTime = 0L;
         this.currentServerType = ServerType.UNKNOWN;
         this.lastPlayerX = Double.NaN;
         this.lastPlayerY = Double.NaN;
@@ -1253,10 +1498,7 @@ public final class ArdaniaSyncManager {
         this.lastPlayerYaw = Float.NaN;
         this.lastPlayerPitch = Float.NaN;
         this.lastActivityTime = 0;
-        this.afkActive = false;
-        this.afkStartX = Double.NaN;
-        this.afkStartY = Double.NaN;
-        this.afkStartZ = Double.NaN;
+        resetAfkState();
         this.blockedCommandsOnCurrentWorld.clear();
         this.commandQueue.clear();
         resetDetectionState();
@@ -1332,5 +1574,32 @@ public final class ArdaniaSyncManager {
      */
     public synchronized boolean isSendingAutoCommandForTesting() {
         return this.sendingAutoCommand;
+    }
+
+    /**
+     * Gibt an, ob die AFK-Command-Grace-Periode noch aktiv ist (Testhelfer).
+     *
+     * @return {@code true}, solange Befehle nach einem AFK-Kommando pausiert sind
+     */
+    public synchronized boolean isInAfkCommandGraceForTesting() {
+        return isInAfkCommandGrace(now());
+    }
+
+    /**
+     * Setzt den letzten Aktivitaetszeitpunkt direkt fuer Testzwecke.
+     *
+     * @param time Zeitstempel in Millisekunden
+     */
+    public synchronized void setLastActivityTimeForTesting(long time) {
+        this.lastActivityTime = time;
+    }
+
+    /**
+     * Liefert den letzten Aktivitaetszeitpunkt fuer Testzwecke.
+     *
+     * @return Zeitstempel in Millisekunden
+     */
+    public synchronized long getLastActivityTimeForTesting() {
+        return this.lastActivityTime;
     }
 }

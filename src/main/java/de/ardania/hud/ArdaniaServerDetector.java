@@ -225,7 +225,7 @@ public final class ArdaniaServerDetector {
     private static final String SERVER_LABEL =
             "hauptserver|minenwelten|minenwelt|minenserver|minen-server|mine|bergwerk|"
                     + "creative|kreativwelten|kreativwelt|kreativ|"
-                    + "eventserver|event(?:-?server)?|fallback(?:server)?";
+                    + "eventserver|event(?:-?server)?|fallback(?:server)?|wartelobby|warteserver|lobby|limbo";
 
     /**
      * Erkennt Eintraege wie {@code Hauptserver 6}, {@code Minenwelten: 4},
@@ -274,6 +274,17 @@ public final class ArdaniaServerDetector {
         ArdaniaSyncManager.ServerType explicit = parseExplicitHint(input.headerText(), input.footerText());
         if (explicit != null) {
             return build(explicit, 100.0, Source.HEADER, input, headerCounts, now);
+        }
+
+        // 1b. Ein eindeutiges [F]-Signal zusammen mit fehlenden Wirtschafts-/Job-Befehlen
+        //     (oder unvollstaendigem Befehlsbaum) hat Vorrang vor einem evtl. veralteten Header.
+        if (!input.commandTreeReady() || (!input.moneyAvailable() && !input.jobsAvailable())) {
+            if (ArdaniaSyncManager.ServerType.fromTag(input.selfTag()) == ArdaniaSyncManager.ServerType.FALLBACK) {
+                return build(ArdaniaSyncManager.ServerType.FALLBACK, 100.0, Source.SELF_TAG, input, headerCounts, now);
+            }
+            if (input.sameWorldTags().contains("F")) {
+                return build(ArdaniaSyncManager.ServerType.FALLBACK, 100.0, Source.SAME_WORLD, input, headerCounts, now);
+            }
         }
 
         // 2. Header-Zahlen: Ein einzelner Typ oder ein eindeutig groesstes,
@@ -524,7 +535,7 @@ public final class ArdaniaServerDetector {
         if (lower.startsWith("event")) {
             return ArdaniaSyncManager.ServerType.EVENT;
         }
-        if (lower.startsWith("fallback")) {
+        if (lower.startsWith("fallback") || lower.startsWith("warte") || lower.equals("lobby") || lower.equals("limbo")) {
             return ArdaniaSyncManager.ServerType.FALLBACK;
         }
         return ArdaniaSyncManager.ServerType.UNKNOWN;

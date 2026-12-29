@@ -629,4 +629,93 @@ class ArdaniaMessageParserTest {
         assertFalse(parser.isOntimeSeparatorLine("Hallo Welt"));
         assertFalse(parser.isOntimeSeparatorOrBlankLine("[Global][Mod] PX_Sven: Ach stimmt nicht"));
     }
+
+    @Test
+    void detectAfkStatusChangeMatchesOnlySelfAndSystemMessages() {
+        // 2. Person DE & EN: Enter
+        assertEquals(ArdaniaMessageParser.AfkChatEvent.ENTERED,
+                parser.detectAfkStatusChange("Du bist jetzt AFK.", "PX_Sven"));
+        assertEquals(ArdaniaMessageParser.AfkChatEvent.ENTERED,
+                parser.detectAfkStatusChange("Du bist nun AFK: Essen", "PX_Sven"));
+        assertEquals(ArdaniaMessageParser.AfkChatEvent.ENTERED,
+                parser.detectAfkStatusChange("[14:32:05] Du bist jetzt AFK.", "PX_Sven"));
+        assertEquals(ArdaniaMessageParser.AfkChatEvent.ENTERED,
+                parser.detectAfkStatusChange("You are now AFK.", "PX_Sven"));
+
+        // 2. Person DE & EN: Exit
+        assertEquals(ArdaniaMessageParser.AfkChatEvent.EXITED,
+                parser.detectAfkStatusChange("[AFK] Du bist nicht mehr AFK.", "PX_Sven"));
+        assertEquals(ArdaniaMessageParser.AfkChatEvent.EXITED,
+                parser.detectAfkStatusChange("You are no longer AFK.", "PX_Sven"));
+
+        // 3. Person DE & EN fuer eigenen Spielernamen
+        assertEquals(ArdaniaMessageParser.AfkChatEvent.ENTERED,
+                parser.detectAfkStatusChange("* PX_Sven ist nun AFK.", "PX_Sven"));
+        assertEquals(ArdaniaMessageParser.AfkChatEvent.EXITED,
+                parser.detectAfkStatusChange("\u00A77* \u00A78[\u00A76Bier\u00A78] \u00A7ePX_Sven \u00A77ist nicht mehr AFK.", "PX_Sven"));
+        assertEquals(ArdaniaMessageParser.AfkChatEvent.ENTERED,
+                parser.detectAfkStatusChange("[14:35:10] * PX_Sven is now AFK.", "PX_Sven"));
+        assertEquals(ArdaniaMessageParser.AfkChatEvent.EXITED,
+                parser.detectAfkStatusChange("* px_sven is no longer AFK.", "PX_Sven"));
+
+        // Andere Spieler duerfen den eigenen AFK-Status niemals beeinflussen
+        assertEquals(ArdaniaMessageParser.AfkChatEvent.NONE,
+                parser.detectAfkStatusChange("* MaxMustermann ist nicht mehr AFK.", "PX_Sven"));
+        assertEquals(ArdaniaMessageParser.AfkChatEvent.NONE,
+                parser.detectAfkStatusChange("* MaxMustermann ist nun AFK.", "PX_Sven"));
+
+        // Praefix-Kollision beim Spielernamen darf nicht matchen
+        assertEquals(ArdaniaMessageParser.AfkChatEvent.NONE,
+                parser.detectAfkStatusChange("* PX_Sven2 ist nicht mehr AFK.", "PX_Sven"));
+
+        // Normale Spielernachrichten (Spoofing) duerfen niemals matchen
+        assertEquals(ArdaniaMessageParser.AfkChatEvent.NONE,
+                parser.detectAfkStatusChange("<Other> PX_Sven ist nicht mehr AFK", "PX_Sven"));
+        assertEquals(ArdaniaMessageParser.AfkChatEvent.NONE,
+                parser.detectAfkStatusChange("Other: Du bist nicht mehr AFK", "PX_Sven"));
+        assertEquals(ArdaniaMessageParser.AfkChatEvent.NONE,
+                parser.detectAfkStatusChange("[H] Other: Du bist jetzt AFK", "PX_Sven"));
+    }
+
+    @Test
+    void jobNotificationIgnoresQuestsInfoTopAndHelpMessages() {
+        // Echte Statusaenderungen -> true
+        assertTrue(parser.isJobNotification("[ArdaniaJobs] Du bist jetzt Level 25 als Miner!"));
+        assertTrue(parser.isJobNotification("[ArdaniaJobs] Du hast den Job Fischer angenommen."));
+        assertTrue(parser.isJobNotification("[ArdaniaJobs] Du hast den Job Miner verlassen."));
+        assertTrue(parser.isJobNotification("[ArdaniaJobs] Du bist auf Stufe MAX aufgestiegen!"));
+
+        // Allgemeine /jobs-Antworten (quests, info, top, help) -> false
+        assertFalse(parser.isJobNotification("[ArdaniaJobs] Deine Quests: Baue 500 Stein ab (120/500)"));
+        assertFalse(parser.isJobNotification("[ArdaniaJobs] Quest 'Bergarbeiter' aktiv!"));
+        assertFalse(parser.isJobNotification("[ArdaniaJobs] Info: Miner - Verdiene Geld durch Abbauen."));
+        assertFalse(parser.isJobNotification("[ArdaniaJobs] Top-Liste: 1. PX_Sven"));
+        assertFalse(parser.isJobNotification("[ArdaniaJobs] Hilfe: /jobs stats | /jobs quests"));
+        assertFalse(parser.isJobNotification("[ArdaniaJobs] Spieler: PX_Sven"));
+    }
+
+    @Test
+    void fallbackNoticeAndExpandedErrorsWorkWithoutBreakingModeratorMessages() {
+        // Fallback-Systemmeldungen -> true
+        assertTrue(parser.isFallbackNotice("[Server] Du wurdest auf den Fallback-Server verschoben."));
+        assertTrue(parser.isFallbackNotice("[14:32:05] [Proxy] Du wurdest mit dem Fallback verbunden."));
+        assertTrue(parser.isFallbackNotice("You have been moved to the fallback server."));
+        assertTrue(parser.isFallbackNotice("Connected to fallback server."));
+
+        // Normale Spielernachrichten -> false
+        assertFalse(parser.isFallbackNotice("<Max> Du wurdest auf den Fallback verschoben"));
+        assertFalse(parser.isFallbackNotice("Max: connected to fallback server"));
+        assertFalse(parser.isFallbackNotice("[H] Max: auf den Fallback verschoben"));
+
+        // Erweiterte Fehler-/Berechtigungsmeldungen -> true
+        assertTrue(parser.isUnknownCommandError("Du hast keine Berechtigung fuer diesen Befehl."));
+        assertTrue(parser.isUnknownCommandError("You do not have permission to use this command."));
+        assertTrue(parser.isUnknownCommandError("Dieser Befehl ist hier derzeit deaktiviert."));
+        assertTrue(parser.isUnknownCommandError("This command is disabled on this server."));
+        assertTrue(parser.isUnknownCommandError("Dieser Befehl funktioniert auf dem Fallback-Server nicht."));
+
+        // Moderator-Statusmeldungen duerfen weiterhin nicht als unbekannter Befehl gelten
+        assertFalse(parser.isUnknownCommandError("[Ardania] Fehler: Spieler ist nicht online!"));
+        assertFalse(parser.isUnknownCommandError("Du kannst Befehle für diesen Spieler nicht ausführen."));
+    }
 }

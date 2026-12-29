@@ -463,4 +463,61 @@ class ArdaniaServerDetectorTest {
         assertNotNull(detection.headerCounts());
         assertEquals(ArdaniaSyncManager.ServerType.HAUPTSERVER, detection.type());
     }
+
+    @Test
+    void fallbackTagWithMissingCommandsOverridesStaleHeader() {
+        ArdaniaServerDetector.Input selfFallback = new ArdaniaServerDetector.Input(
+                "Hauptserver 10 | Minenwelten 2",
+                "",
+                tags(ArdaniaSyncManager.ServerType.HAUPTSERVER, 10),
+                List.of(),
+                0,
+                0,
+                "F",
+                12,
+                true,
+                false,
+                false,
+                false,
+                ArdaniaSyncManager.ServerType.UNKNOWN,
+                null
+        );
+
+        ArdaniaServerDetector.Detection d1 = evaluate(selfFallback);
+        assertEquals(ArdaniaSyncManager.ServerType.FALLBACK, d1.type());
+        assertEquals(ArdaniaServerDetector.Source.SELF_TAG, d1.source());
+        assertEquals(100.0, d1.confidence());
+
+        ArdaniaServerDetector.Input sameWorldFallback = new ArdaniaServerDetector.Input(
+                "Hauptserver 10 | Minenwelten 2",
+                "",
+                tags(ArdaniaSyncManager.ServerType.HAUPTSERVER, 10),
+                List.of("F"),
+                0,
+                0,
+                null,
+                12,
+                true,
+                false,
+                false,
+                false,
+                ArdaniaSyncManager.ServerType.UNKNOWN,
+                null
+        );
+
+        ArdaniaServerDetector.Detection d2 = evaluate(sameWorldFallback);
+        assertEquals(ArdaniaSyncManager.ServerType.FALLBACK, d2.type());
+        assertEquals(ArdaniaServerDetector.Source.SAME_WORLD, d2.source());
+        assertEquals(100.0, d2.confidence());
+    }
+
+    @Test
+    void detectsFallbackFromLobbyWartelobbyAndLimboHeaders() {
+        assertEquals(ArdaniaSyncManager.ServerType.FALLBACK,
+                evaluate(input("Lobby 5", Map.of(), List.of(), false, false)).type());
+        assertEquals(ArdaniaSyncManager.ServerType.FALLBACK,
+                evaluate(input("Wartelobby 3", Map.of(), List.of(), false, false)).type());
+        assertEquals(ArdaniaSyncManager.ServerType.FALLBACK,
+                evaluate(input("Limbo 2", Map.of(), List.of(), false, false)).type());
+    }
 }
