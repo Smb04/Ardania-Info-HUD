@@ -510,4 +510,85 @@ class ArdaniaSyncManagerTest {
         sync.onPlayerManualCommand("/ban Spieler");
         assertFalse(sync.shouldSuppressMessage("Du hast keine Berechtigung fuer diesen Befehl.", parser));
     }
+
+    @Test
+    void fallbackNoticeLocksStateAgainstStaleGlobalHeaderUntilCommandsOrOverrideReturn() {
+        sync.setCurrentServerTypeForTesting(ArdaniaSyncManager.ServerType.HAUPTSERVER);
+        sync.onFallbackDetected();
+        assertTrue(sync.isFallbackNoticeActiveForTesting());
+        assertEquals(ArdaniaSyncManager.ServerType.FALLBACK, sync.getCurrentServerType());
+
+        // Globaler Tablisten-Header zeigt weiter Hauptserver (100% Konfidenz),
+        // aber geld/jobs sind nicht verfuegbar -> FALLBACK muss verriegelt bleiben.
+        ArdaniaServerDetector.Detection staleHeader = new ArdaniaServerDetector.Detection(
+                ArdaniaSyncManager.ServerType.HAUPTSERVER,
+                100.0,
+                ArdaniaServerDetector.Source.HEADER_COUNTS,
+                "Hauptserver 10 | Minenwelten 2",
+                "",
+                java.util.Map.of(),
+                java.util.Map.of(),
+                List.of(),
+                0,
+                0,
+                12,
+                true,
+                false,
+                false,
+                false,
+                fakeTime.get()
+        );
+        sync.applyDetectionForTesting(staleHeader);
+        assertEquals(ArdaniaSyncManager.ServerType.FALLBACK, sync.getCurrentServerType());
+        assertTrue(sync.isFallbackNoticeActiveForTesting());
+
+        // Sobald echte Ardania-Befehle wieder verfuegbar sind (zurueck auf Hauptserver),
+        // wird der Lock geloest und der Servertyp uebernommen.
+        ArdaniaServerDetector.Detection backOnMain = new ArdaniaServerDetector.Detection(
+                ArdaniaSyncManager.ServerType.HAUPTSERVER,
+                100.0,
+                ArdaniaServerDetector.Source.HEADER_COUNTS,
+                "Hauptserver 10 | Minenwelten 2",
+                "",
+                java.util.Map.of(),
+                java.util.Map.of(),
+                List.of(),
+                0,
+                0,
+                12,
+                true,
+                true,
+                true,
+                false,
+                fakeTime.get()
+        );
+        sync.applyDetectionForTesting(backOnMain);
+        assertFalse(sync.isFallbackNoticeActiveForTesting());
+        assertEquals(ArdaniaSyncManager.ServerType.HAUPTSERVER, sync.getCurrentServerType());
+
+        // Manueller Override loest den Lock ebenfalls sofort.
+        sync.onFallbackDetected();
+        assertTrue(sync.isFallbackNoticeActiveForTesting());
+        ArdaniaServerDetector.Detection manualOverride = new ArdaniaServerDetector.Detection(
+                ArdaniaSyncManager.ServerType.MINE,
+                100.0,
+                ArdaniaServerDetector.Source.OVERRIDE,
+                "",
+                "",
+                java.util.Map.of(),
+                java.util.Map.of(),
+                List.of(),
+                0,
+                0,
+                1,
+                false,
+                false,
+                false,
+                false,
+                fakeTime.get()
+        );
+        sync.applyDetectionForTesting(manualOverride);
+        assertFalse(sync.isFallbackNoticeActiveForTesting());
+        assertEquals(ArdaniaSyncManager.ServerType.MINE, sync.getCurrentServerType());
+    }
 }

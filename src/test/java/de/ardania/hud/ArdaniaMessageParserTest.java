@@ -718,4 +718,27 @@ class ArdaniaMessageParserTest {
         assertFalse(parser.isUnknownCommandError("[Ardania] Fehler: Spieler ist nicht online!"));
         assertFalse(parser.isUnknownCommandError("Du kannst Befehle für diesen Spieler nicht ausführen."));
     }
+
+    @Test
+    void bungeeRestartConnectExceptionTriggersFallbackNoticeButNotPlayerChat() {
+        // Exakte Meldung aus dem Screenshot (mehrzeilig und zeilenweise)
+        assertTrue(parser.isFallbackNotice(
+                "\u00A7cDie Verbindung zum Server ist fehlgeschlagen:\n\u00A76 io.netty.channel.AbstractChannel$AnnotatedConnectException"));
+        assertTrue(parser.isFallbackNotice("Die Verbindung zum Server ist fehlgeschlagen:"));
+        assertTrue(parser.isFallbackNotice(" io.netty.channel.AbstractChannel$AnnotatedConnectException"));
+        assertTrue(parser.isFallbackNotice(
+                "[00:00:12] Die Verbindung zum Server ist fehlgeschlagen: io.netty.channel.AbstractChannel$AnnotatedConnectException"));
+
+        // Englische / alternative BungeeCord-Meldungen
+        assertTrue(parser.isFallbackNotice("Could not connect to a default or fallback server."));
+        assertTrue(parser.isFallbackNotice("The server you were previously on went down, you have been connected to a fallback server."));
+
+        // Darf NICHT als unbekannter Befehl stummgeschaltet werden
+        assertFalse(parser.isUnknownCommandError("Die Verbindung zum Server ist fehlgeschlagen:"));
+        assertFalse(parser.isUnknownCommandError(" io.netty.channel.AbstractChannel$AnnotatedConnectException"));
+
+        // Spielernachrichten duerfen keinen Fallback-Lock ausloesen
+        assertFalse(parser.isFallbackNotice("<Max> Die Verbindung zum Server ist fehlgeschlagen:"));
+        assertFalse(parser.isFallbackNotice("Max: io.netty.channel.AbstractChannel$AnnotatedConnectException"));
+    }
 }

@@ -1,10 +1,22 @@
-# Ardania Info HUD – v2.0.2 für Minecraft 1.21.x
+# Ardania Info HUD – v2.0.3 für Minecraft 1.21.x
 
 **Release-Train:** 1.21.x · **Minecraft:** 1.21.8 – 1.21.11 · **Loader:** Fabric ≥ 0.16.13 · **Java:** 21+
-**Datei:** `ardania-info-hud-mc1.21.x-2.0.2.jar`
+**Datei:** `ardania-info-hud-mc1.21.x-2.0.3.jar`
 
 > Dieses Release wird unabhängig vom 26.x-Release veröffentlicht.
 > Der 26.x-Build hat eigene Hinweise: [`RELEASE_NOTES_MC26.x.md`](https://github.com/Smb04/Ardania-Info-HUD/blob/master/RELEASE_NOTES_MC26.x.md).
+
+## 🔧 Neu in v2.0.3 (Hotfix)
+
+### 🇩🇪 Behoben
+* **Fallback-Neustart-Erkennung:** BungeeCord-Verbindungsfehler beim Serverneustart (`Die Verbindung zum Server ist fehlgeschlagen: io.netty.channel.AbstractChannel$AnnotatedConnectException`, auch mehrzeilig) werden jetzt zuverlässig als Fallback-Signal erkannt und bleiben sichtbar im Chat.
+* **Verriegelter `FALLBACK`-Zustand:** Nach einer Fallback-Meldung können globale Tablisten-Header den Zustand nicht mehr auf `HAUPTSERVER` zurückstellen, bis ein manueller Override oder echte Ardania-Befehle wieder verfügbar sind (inkl. 5 s Grace bei Weltwechseln).
+
+### 🇬🇧 Fixed
+* **Fallback Restart Detection:** BungeeCord connection failure notices during restarts (`Die Verbindung zum Server ist fehlgeschlagen: io.netty.channel.AbstractChannel$AnnotatedConnectException`, including multi-line components) are now recognized as Fallback signals while remaining visible in chat.
+* **Sticky `FALLBACK` State Lock:** After a Fallback notice, stale global tab-list headers can no longer revert the state back to `HAUPTSERVER` until a manual override or real Ardania commands return (with a 5 s world-switch grace window).
+
+---
 
 ## 🔧 Neu in v2.0.2 (Hotfix)
 
@@ -188,9 +200,9 @@ Starting with Minecraft 1.21.9, vanilla no longer exposes reliable mouse state w
 1. Fabric Loader für deine 1.21-Version (≥ 0.16.13) installieren.
 2. Fabric API in den `mods`-Ordner legen.
 3. *(Empfohlen)* ModMenu installieren.
-4. `ardania-info-hud-mc1.21.x-2.0.2.jar` nach `.minecraft/mods` kopieren.
+4. `ardania-info-hud-mc1.21.x-2.0.3.jar` nach `.minecraft/mods` kopieren.
 
-**Enthaltene Datei:** `ardania-info-hud-mc1.21.x-2.0.2.jar` *(Java 21+)*
+**Enthaltene Datei:** `ardania-info-hud-mc1.21.x-2.0.3.jar` *(Java 21+)*
 
 > **Hinweis:** Die JAR wird nativ gegen **1.21.8** (`HudElement`, `Matrix3x2fStack`, Strata-Trennung) gebaut und ist für `>=1.21.8 <=1.21.11` freigegeben. Der Editor-Input nutzt ausschließlich GLFW und verhält sich damit auf 1.21.8 bis 1.21.11 identisch.
 
@@ -198,9 +210,9 @@ Starting with Minecraft 1.21.9, vanilla no longer exposes reliable mouse state w
 
 ## ✅ Release-Metadaten
 
-* **Version:** `2.0.2`
+* **Version:** `2.0.3`
 * **Release-Train:** `mc1.21.x`
 * **Minecraft:** `1.21.8`, `1.21.9`, `1.21.10`, `1.21.11`
 * **Loader:** Fabric
 * **Java:** 21+
-* **Build:** separat gebaut und getestet, 98 Unit-Tests grün.
+* **Build:** separat gebaut und getestet, 100 Unit-Tests grün.

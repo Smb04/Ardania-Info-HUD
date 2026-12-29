@@ -87,6 +87,7 @@ public final class ArdaniaSyncManager {
     private static final long AFK_TIMEOUT_MS = 5 * 60_000L;
     private static final long AFK_COMMAND_GRACE_MS = 10_000L;
     private static final long AFK_EVENT_DEDUP_WINDOW_MS = 250L;
+    private static final long FALLBACK_NOTICE_LEVEL_GRACE_MS = 5_000L;
     private static final double AFK_MOVEMENT_THRESHOLD = 10.0;
     private static final double AFK_MOVEMENT_THRESHOLD_SQ = AFK_MOVEMENT_THRESHOLD * AFK_MOVEMENT_THRESHOLD;
 
@@ -155,6 +156,8 @@ public final class ArdaniaSyncManager {
 
     private Object lastKnownLevel = null;
     private long lastLevelChangeTime = 0L;
+    private boolean fallbackNoticeActive = false;
+    private long fallbackNoticeTime = 0L;
     private ServerType currentServerType = ServerType.UNKNOWN;
     private final Set<String> blockedCommandsOnCurrentWorld = new HashSet<>();
     private final Deque<String> commandQueue = new ArrayDeque<>();
@@ -521,6 +524,8 @@ public final class ArdaniaSyncManager {
         this.joinTimestamp = currentNow;
         this.lastActivityTime = currentNow;
         this.lastLevelChangeTime = 0L;
+        this.fallbackNoticeActive = false;
+        this.fallbackNoticeTime = 0L;
         this.blockedCommandsOnCurrentWorld.clear();
         resetDetectionState();
     }
@@ -538,6 +543,8 @@ public final class ArdaniaSyncManager {
         this.pendingInitialJoinSync = false;
         this.lastKnownLevel = null;
         this.lastLevelChangeTime = 0L;
+        this.fallbackNoticeActive = false;
+        this.fallbackNoticeTime = 0L;
         this.lastScreenOpenTime = 0;
         this.lastChatActivityTime = 0;
         this.ontimeBlockSuppressUntil = 0;
@@ -552,6 +559,8 @@ public final class ArdaniaSyncManager {
      */
     public synchronized void onFallbackDetected() {
         this.currentServerType = ServerType.FALLBACK;
+        this.fallbackNoticeActive = true;
+        this.fallbackNoticeTime = now();
         this.candidateServerType = ServerType.UNKNOWN;
         this.candidateConfirmations = 0;
         this.commandQueue.clear();
@@ -586,6 +595,8 @@ public final class ArdaniaSyncManager {
             this.pendingInitialJoinSync = false;
             this.lastKnownLevel = null;
             this.lastLevelChangeTime = 0L;
+            this.fallbackNoticeActive = false;
+            this.fallbackNoticeTime = 0L;
             resetDetectionState();
             return;
         }
@@ -600,10 +611,13 @@ public final class ArdaniaSyncManager {
             this.pendingMoneyQuery = false;
             this.pendingPointsQuery = false;
             this.pendingJobsQuery = false;
+            if (this.fallbackNoticeActive && (now - this.fallbackNoticeTime) >= FALLBACK_NOTICE_LEVEL_GRACE_MS) {
+                this.fallbackNoticeActive = false;
+            }
             if (wasInWorld) {
                 this.candidateServerType = ServerType.UNKNOWN;
                 this.candidateConfirmations = 0;
-                if (ArdaniaConfig.getInstance().autoSyncOnJoin) {
+                if (!this.fallbackNoticeActive && ArdaniaConfig.getInstance().autoSyncOnJoin) {
                     this.pendingInitialJoinSync = true;
                     this.joinTimestamp = now;
                 }
@@ -825,6 +839,19 @@ public final class ArdaniaSyncManager {
             return;
         }
         ServerType detected = detection.type();
+        if (this.fallbackNoticeActive) {
+            if (detection.source() == ArdaniaServerDetector.Source.OVERRIDE) {
+                this.fallbackNoticeActive = false;
+            } else if (detection.commandTreeReady()
+                    && (detection.moneyAvailable() || detection.jobsAvailable())) {
+                this.fallbackNoticeActive = false;
+            } else if (detected != ServerType.FALLBACK) {
+                this.currentServerType = ServerType.FALLBACK;
+                this.candidateServerType = ServerType.UNKNOWN;
+                this.candidateConfirmations = 0;
+                return;
+            }
+        }
         if (detected == ServerType.UNKNOWN) {
             // Letzten bekannten Typ behalten, statt bei unvollstaendiger Tabliste auf UNKNOWN zu fallen.
             return;
@@ -1491,6 +1518,8 @@ public final class ArdaniaSyncManager {
         this.joinTimestamp = 0;
         this.lastKnownLevel = null;
         this.lastLevelChangeTime = 0L;
+        this.fallbackNoticeActive = false;
+        this.fallbackNoticeTime = 0L;
         this.currentServerType = ServerType.UNKNOWN;
         this.lastPlayerX = Double.NaN;
         this.lastPlayerY = Double.NaN;
@@ -1601,5 +1630,23 @@ public final class ArdaniaSyncManager {
      */
     public synchronized long getLastActivityTimeForTesting() {
         return this.lastActivityTime;
+    }
+
+    /**
+     * Gibt an, ob der Fallback-Lock nach einer Fallback-Meldung aktiv ist (Testhelfer).
+     *
+     * @return {@code true}, solange der Fallback-Zustand verriegelt ist
+     */
+    public synchronized boolean isFallbackNoticeActiveForTesting() {
+        return this.fallbackNoticeActive;
+    }
+
+    /**
+     * Wendet ein Erkennungsergebnis direkt an (Testhelfer).
+     *
+     * @param detection Zu pruefendes Erkennungsergebnis
+     */
+    public synchronized void applyDetectionForTesting(ArdaniaServerDetector.Detection detection) {
+        applyDetection(detection, now());
     }
 }
